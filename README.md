@@ -12,13 +12,16 @@ Chỉ đo và hiển thị, không can thiệp vào gameplay.
 - Chế độ chi tiết: thời gian khung hình trung bình, khung hình chậm nhất, FPS thấp nhất.
 - Đồng hồ bấm giờ tới 1/100 giây: đỏ (chưa chạy), xanh lá (đang chạy), xanh dương (tạm dừng).
 - Bật/tắt riêng từng phần (FPS, Timer, Detail) bằng menu `•••`.
-- Không chiếm focus/bàn phím của game, tự nhớ vị trí và các tuỳ chọn bật/tắt.
+- Thanh trượt **Size** (60% đến 180%) đổi kích thước toàn bộ overlay, thanh trượt **Opacity** chỉnh độ đậm của nền
+  (0% là trong suốt hoàn toàn, chữ vẫn có viền bóng đen để dễ đọc).
+- Font **SF Mono** (font monospace của hệ thống iOS). Máy iOS 12 chưa có font này nên tạm dùng font hệ thống có số cách đều.
+- Không chiếm focus/bàn phím của game, tự nhớ vị trí, kích thước, độ mờ và các tuỳ chọn bật/tắt.
 
 ## Cách dùng
 
 | Thao tác | Kết quả |
 | --- | --- |
-| Chạm nút `•••` | Mở/đóng menu bật/tắt `FPS` / `Timer` / `Detail` |
+| Chạm nút `•••` | Mở/đóng menu: bật/tắt `FPS` / `Timer` / `Detail`, thanh trượt `Size` và `Opacity` |
 | Chạm vào đồng hồ | Chạy → tạm dừng → chạy tiếp |
 | Giữ lâu trên đồng hồ | Đặt đồng hồ về `00:00.00` |
 | Giữ lâu trên số FPS | Reset giá trị FPS thấp nhất |

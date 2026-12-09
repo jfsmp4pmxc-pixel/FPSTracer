@@ -7,13 +7,41 @@ static NSString *const kPositionKey = @"FPSTracer.position";
 static NSString *const kDetailKey   = @"FPSTracer.detail";
 static NSString *const kFPSOnKey    = @"FPSTracer.fpsOn";
 static NSString *const kTimerOnKey  = @"FPSTracer.timerOn";
+static NSString *const kScaleKey    = @"FPSTracer.scale";
+static NSString *const kOpacityKey  = @"FPSTracer.bgOpacity";
 
+// Kích thước gốc (khi Size = 100%). Phần hiển thị nhân với _scale.
 static const CGFloat kWidth        = 168.0;
 static const CGFloat kRowHeight    = 28.0;
 static const CGFloat kDetailHeight = 18.0;
-static const CGFloat kMenuHeight   = 32.0;
-static const CGFloat kGearSize     = 24.0;
+
+// Menu cài đặt có kích thước cố định để thanh trượt luôn dễ dùng.
+static const CGFloat kGearSize     = 22.0;
+static const CGFloat kMenuWidth    = 196.0;
+static const CGFloat kMenuHeight   = 96.0;
 static const CGFloat kMargin       = 4.0;
+
+static const float kScaleMin   = 0.6f;
+static const float kScaleMax   = 1.8f;
+static const float kScaleInit  = 1.0f;
+static const float kOpacityInit = 0.5f;
+
+/// Font mono của hệ thống: trên iOS đây chính là SF Mono. Máy iOS 12 chưa có
+/// monospacedSystemFont nên dùng số cách đều của font hệ thống làm phương án dự phòng.
+static UIFont *FTMono(CGFloat size, UIFontWeight weight) {
+    if (@available(iOS 13.0, *)) {
+        return [UIFont monospacedSystemFontOfSize:size weight:weight];
+    }
+    return [UIFont monospacedDigitSystemFontOfSize:size weight:weight];
+}
+
+/// Viền bóng đen quanh chữ để vẫn đọc được khi nền overlay trong suốt.
+static void FTApplyShadow(UILabel *label) {
+    label.layer.shadowColor = UIColor.blackColor.CGColor;
+    label.layer.shadowOffset = CGSizeZero;
+    label.layer.shadowRadius = 1.5;
+    label.layer.shadowOpacity = 1.0;
+}
 
 /// Trạng thái của đồng hồ bấm giờ.
 typedef NS_ENUM(NSInteger, FTTimerState) {
@@ -60,6 +88,9 @@ static UIWindowScene *FTActiveScene(void) API_AVAILABLE(ios(13.0)) {
 
 #pragma mark - Overlay
 
+@interface FTOverlay () <UIGestureRecognizerDelegate>
+@end
+
 @implementation FTOverlay {
     FTWindow *_window;
     UIView *_pill;
@@ -68,10 +99,15 @@ static UIWindowScene *FTActiveScene(void) API_AVAILABLE(ios(13.0)) {
     UILabel *_timerLabel;
     UILabel *_hintLabel;
     UIButton *_gearButton;
+
     UIView *_menuView;
     UIButton *_fpsChip;
     UIButton *_timerChip;
     UIButton *_detailChip;
+    UILabel *_sizeLabel;
+    UISlider *_sizeSlider;
+    UILabel *_opacityLabel;
+    UISlider *_opacitySlider;
 
     NSTimer *_refreshTimer;   // lấy mẫu FPS mỗi 0.5s
     NSTimer *_clockTimer;     // cập nhật số đồng hồ khi đang chạy
@@ -81,6 +117,8 @@ static UIWindowScene *FTActiveScene(void) API_AVAILABLE(ios(13.0)) {
     BOOL _timerOn;
     BOOL _detail;
     BOOL _menuOpen;
+    CGFloat _scale;           // kích thước overlay (kScaleMin...kScaleMax)
+    CGFloat _bgOpacity;       // độ đậm của nền (0 = trong suốt, 1 = đặc)
     CGPoint _fraction;        // vị trí theo tỉ lệ màn hình (0...1), giữ nguyên khi xoay máy
 
     FTTimerState _timerState;
@@ -121,19 +159,19 @@ static UIWindowScene *FTActiveScene(void) API_AVAILABLE(ios(13.0)) {
 
 #pragma mark Build UI
 
-- (UILabel *)makeLabelWithFont:(UIFont *)font {
+- (UILabel *)makeLabel {
     UILabel *label = [[UILabel alloc] init];
-    label.font = font;
     label.textAlignment = NSTextAlignmentCenter;
     label.adjustsFontSizeToFitWidth = YES;
-    label.minimumScaleFactor = 0.7;
+    label.minimumScaleFactor = 0.6;
+    FTApplyShadow(label);
     return label;
 }
 
 - (UIButton *)makeChipWithTitle:(NSString *)title action:(SEL)action {
     UIButton *chip = [UIButton buttonWithType:UIButtonTypeCustom];
     [chip setTitle:title forState:UIControlStateNormal];
-    chip.titleLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightSemibold];
+    chip.titleLabel.font = FTMono(11, UIFontWeightSemibold);
     chip.layer.cornerRadius = 6.0;
     chip.layer.masksToBounds = YES;
     [chip addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
@@ -141,12 +179,38 @@ static UIWindowScene *FTActiveScene(void) API_AVAILABLE(ios(13.0)) {
     return chip;
 }
 
+- (UILabel *)makeMenuLabel {
+    UILabel *label = [[UILabel alloc] init];
+    label.font = FTMono(10, UIFontWeightMedium);
+    label.textColor = [UIColor colorWithWhite:1.0 alpha:0.9];
+    label.textAlignment = NSTextAlignmentLeft;
+    label.adjustsFontSizeToFitWidth = YES;
+    label.minimumScaleFactor = 0.7;
+    [_menuView addSubview:label];
+    return label;
+}
+
+- (UISlider *)makeSliderWithMin:(float)min max:(float)max action:(SEL)action {
+    UISlider *slider = [[UISlider alloc] init];
+    slider.minimumValue = min;
+    slider.maximumValue = max;
+    slider.continuous = YES;
+    slider.minimumTrackTintColor = [UIColor colorWithRed:0.35 green:0.65 blue:1.0 alpha:1.0];
+    slider.maximumTrackTintColor = [UIColor colorWithWhite:1.0 alpha:0.25];
+    [slider addTarget:self action:action forControlEvents:UIControlEventValueChanged];
+    [slider addTarget:self
+               action:@selector(sliderReleased)
+     forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
+    [_menuView addSubview:slider];
+    return slider;
+}
+
 - (void)show {
     if (_window) return;
 
     [self loadSettings];
 
-    CGRect frame = CGRectMake(0, 0, kWidth, kRowHeight);
+    CGRect frame = CGRectMake(0, 0, kWidth * _scale, MAX(kRowHeight * _scale, kGearSize));
     if (@available(iOS 13.0, *)) {
         UIWindowScene *scene = FTActiveScene();
         if (scene) _window = [[FTWindow alloc] initWithWindowScene:scene];
@@ -163,13 +227,13 @@ static UIWindowScene *FTActiveScene(void) API_AVAILABLE(ios(13.0)) {
 
     _pill = [[UIView alloc] initWithFrame:controller.view.bounds];
     _pill.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    _pill.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.5];
     _pill.layer.cornerRadius = 8.0;
     _pill.layer.masksToBounds = YES;
+    [self applyBackground];
     [controller.view addSubview:_pill];
 
     // FPS
-    _fpsLabel = [self makeLabelWithFont:[UIFont monospacedDigitSystemFontOfSize:17 weight:UIFontWeightBold]];
+    _fpsLabel = [self makeLabel];
     _fpsLabel.text = @"-- FPS";
     _fpsLabel.textColor = UIColor.lightGrayColor;
     _fpsLabel.userInteractionEnabled = YES;
@@ -177,12 +241,12 @@ static UIWindowScene *FTActiveScene(void) API_AVAILABLE(ios(13.0)) {
                                                                                   action:@selector(handleFPSLongPress:)]];
     [_pill addSubview:_fpsLabel];
 
-    _detailLabel = [self makeLabelWithFont:[UIFont monospacedDigitSystemFontOfSize:10 weight:UIFontWeightMedium]];
+    _detailLabel = [self makeLabel];
     _detailLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.85];
     [_pill addSubview:_detailLabel];
 
     // Timer
-    _timerLabel = [self makeLabelWithFont:[UIFont monospacedDigitSystemFontOfSize:17 weight:UIFontWeightBold]];
+    _timerLabel = [self makeLabel];
     _timerLabel.userInteractionEnabled = YES;
     [_timerLabel addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self
                                                                               action:@selector(handleTimerTap:)]];
@@ -191,38 +255,41 @@ static UIWindowScene *FTActiveScene(void) API_AVAILABLE(ios(13.0)) {
     [_pill addSubview:_timerLabel];
 
     // Hiện khi cả FPS và Timer đều tắt, để vẫn còn chỗ nhìn thấy nút menu.
-    _hintLabel = [self makeLabelWithFont:[UIFont systemFontOfSize:12 weight:UIFontWeightSemibold]];
+    _hintLabel = [self makeLabel];
     _hintLabel.text = @"FPSTracer";
-    _hintLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.6];
+    _hintLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.7];
     [_pill addSubview:_hintLabel];
 
-    // Menu bật/tắt
+    // Menu cài đặt
     _menuView = [[UIView alloc] init];
     [_pill addSubview:_menuView];
     _fpsChip    = [self makeChipWithTitle:@"FPS"    action:@selector(toggleFPS)];
     _timerChip  = [self makeChipWithTitle:@"Timer"  action:@selector(toggleTimer)];
     _detailChip = [self makeChipWithTitle:@"Detail" action:@selector(toggleDetail)];
-    CGFloat chipWidth = (kWidth - 16 - 8) / 3.0;
-    _fpsChip.frame    = CGRectMake(8, 4, chipWidth, 24);
-    _timerChip.frame  = CGRectMake(8 + chipWidth + 4, 4, chipWidth, 24);
-    _detailChip.frame = CGRectMake(8 + 2 * (chipWidth + 4), 4, chipWidth, 24);
+    _sizeLabel    = [self makeMenuLabel];
+    _opacityLabel = [self makeMenuLabel];
+    _sizeSlider    = [self makeSliderWithMin:kScaleMin max:kScaleMax action:@selector(scaleChanged:)];
+    _opacitySlider = [self makeSliderWithMin:0.0f max:1.0f action:@selector(opacityChanged:)];
+    _sizeSlider.value = (float)_scale;
+    _opacitySlider.value = (float)_bgOpacity;
+    [self updateSliderLabels];
 
     _gearButton = [UIButton buttonWithType:UIButtonTypeCustom];
-    _gearButton.frame = CGRectMake(kWidth - kGearSize - 2, 2, kGearSize, kGearSize);
-    _gearButton.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightHeavy];
+    _gearButton.titleLabel.font = FTMono(14, UIFontWeightHeavy);
     [_gearButton setTitle:@"•••" forState:UIControlStateNormal];
-    [_gearButton setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.75] forState:UIControlStateNormal];
     [_gearButton addTarget:self action:@selector(toggleMenu) forControlEvents:UIControlEventTouchUpInside];
     [_pill addSubview:_gearButton];
 
-    // Kéo để di chuyển
-    [_pill addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)]];
+    // Kéo để di chuyển (bỏ qua khi chạm vào nút/thanh trượt, xem delegate bên dưới)
+    UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)];
+    pan.delegate = self;
+    [_pill addGestureRecognizer:pan];
 
     [self styleChips];
     [self updateTimerLabel];
 
-    CGFloat height = [self applyLayout];
-    frame.size.height = height;
+    CGSize size = [self applyLayout];
+    frame.size = size;
     _window.frame = frame;
     [self applyPosition];
     _window.hidden = NO;
@@ -242,18 +309,25 @@ static UIWindowScene *FTActiveScene(void) API_AVAILABLE(ios(13.0)) {
                                              object:nil];
 }
 
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
+    // Để thanh trượt và nút tự xử lý cử chỉ của chúng thay vì bị kéo cửa sổ chặn mất.
+    return ![touch.view isKindOfClass:[UIControl class]];
+}
+
 #pragma mark Layout
 
-/// Xếp lại các hàng theo trạng thái bật/tắt và trả về chiều cao cần thiết của cửa sổ.
-- (CGFloat)applyLayout {
+/// Xếp lại các hàng theo trạng thái bật/tắt và kích thước, trả về kích thước cần thiết của cửa sổ.
+- (CGSize)applyLayout {
+    CGFloat s = _scale;
+    CGFloat rowH = MAX(kRowHeight * s, kGearSize);
+    CGFloat contentW = kWidth * s;
+    CGFloat width = _menuOpen ? MAX(contentW, kMenuWidth) : contentW;
     BOOL anyRow = _fpsOn || _timerOn;
-    CGFloat y = 0;
 
-    // Hàng đầu tiên chừa chỗ cho nút •••.
-    CGRect (^rowFrame)(CGFloat) = ^CGRect(CGFloat top) {
-        CGFloat width = (top == 0) ? kWidth - 16 - kGearSize : kWidth - 16;
-        return CGRectMake(8, top, width, kRowHeight);
-    };
+    _fpsLabel.font    = FTMono(17 * s, UIFontWeightBold);
+    _timerLabel.font  = FTMono(17 * s, UIFontWeightBold);
+    _detailLabel.font = FTMono(10 * s, UIFontWeightMedium);
+    _hintLabel.font   = FTMono(12 * s, UIFontWeightSemibold);
 
     _fpsLabel.hidden = !_fpsOn;
     _detailLabel.hidden = !(_fpsOn && _detail);
@@ -261,35 +335,59 @@ static UIWindowScene *FTActiveScene(void) API_AVAILABLE(ios(13.0)) {
     _hintLabel.hidden = anyRow;
     _menuView.hidden = !_menuOpen;
 
+    // Hàng đầu tiên chừa chỗ cho nút •••.
+    CGFloat inset = 8.0;
+    CGFloat (^rowWidth)(CGFloat) = ^CGFloat(CGFloat top) {
+        return (top == 0) ? width - 2 * inset - kGearSize : width - 2 * inset;
+    };
+
+    CGFloat y = 0;
     if (_fpsOn) {
-        _fpsLabel.frame = rowFrame(y);
-        y += kRowHeight;
+        _fpsLabel.frame = CGRectMake(inset, y, rowWidth(y), rowH);
+        y += rowH;
         if (_detail) {
-            _detailLabel.frame = CGRectMake(8, y - 4, kWidth - 16, kDetailHeight);
-            y += kDetailHeight - 4;
+            CGFloat detailH = kDetailHeight * s;
+            _detailLabel.frame = CGRectMake(inset, y - 4 * s, width - 2 * inset, detailH);
+            y += detailH - 4 * s;
         }
     }
     if (_timerOn) {
-        _timerLabel.frame = rowFrame(y);
-        y += kRowHeight;
+        _timerLabel.frame = CGRectMake(inset, y, rowWidth(y), rowH);
+        y += rowH;
     }
     if (!anyRow) {
-        _hintLabel.frame = rowFrame(0);
-        y = kRowHeight;
+        _hintLabel.frame = CGRectMake(inset, 0, rowWidth(0), rowH);
+        y = rowH;
     }
+
+    _gearButton.frame = CGRectMake(width - kGearSize - 2, (rowH - kGearSize) / 2.0, kGearSize, kGearSize);
+
     if (_menuOpen) {
-        _menuView.frame = CGRectMake(0, y, kWidth, kMenuHeight);
+        _menuView.frame = CGRectMake(0, y, width, kMenuHeight);
+
+        CGFloat chipW = (width - 2 * inset - 8) / 3.0;
+        _fpsChip.frame    = CGRectMake(inset, 4, chipW, 24);
+        _timerChip.frame  = CGRectMake(inset + chipW + 4, 4, chipW, 24);
+        _detailChip.frame = CGRectMake(inset + 2 * (chipW + 4), 4, chipW, 24);
+
+        CGFloat labelW = 82;
+        CGFloat sliderX = inset + labelW + 4;
+        CGFloat sliderW = width - sliderX - inset;
+        _sizeLabel.frame     = CGRectMake(inset, 34, labelW, 24);
+        _sizeSlider.frame    = CGRectMake(sliderX, 34, sliderW, 24);
+        _opacityLabel.frame  = CGRectMake(inset, 64, labelW, 24);
+        _opacitySlider.frame = CGRectMake(sliderX, 64, sliderW, 24);
         y += kMenuHeight;
     }
-    return y;
+    return CGSizeMake(width, y);
 }
 
 /// Áp dụng bố cục mới, giữ nguyên vị trí hiện tại (chỉ kẹp lại trong màn hình).
-- (void)relayoutAnimated:(BOOL)animated {
+- (void)relayoutAnimated:(BOOL)animated save:(BOOL)save {
     void (^update)(void) = ^{
-        CGFloat height = [self applyLayout];
+        CGSize size = [self applyLayout];
         CGRect frame = self->_window.frame;
-        frame.size.height = height;
+        frame.size = size;
         self->_window.frame = frame;
         [self moveWindowToOrigin:frame.origin];
     };
@@ -298,7 +396,16 @@ static UIWindowScene *FTActiveScene(void) API_AVAILABLE(ios(13.0)) {
     } else {
         update();
     }
-    [self saveFractionFromFrame];
+    if (save) [self saveFractionFromFrame];
+}
+
+- (void)applyBackground {
+    _pill.backgroundColor = [UIColor colorWithWhite:0.0 alpha:_bgOpacity];
+}
+
+- (void)updateSliderLabels {
+    _sizeLabel.text = [NSString stringWithFormat:@"Size %.0f%%", _scale * 100.0];
+    _opacityLabel.text = [NSString stringWithFormat:@"Opacity %.0f%%", _bgOpacity * 100.0];
 }
 
 - (void)styleChip:(UIButton *)chip on:(BOOL)on {
@@ -319,28 +426,49 @@ static UIWindowScene *FTActiveScene(void) API_AVAILABLE(ios(13.0)) {
 - (void)toggleMenu {
     _menuOpen = !_menuOpen;
     [self styleChips];
-    [self relayoutAnimated:YES];
+    [self relayoutAnimated:YES save:YES];
 }
 
 - (void)toggleFPS {
     _fpsOn = !_fpsOn;
     [NSUserDefaults.standardUserDefaults setBool:_fpsOn forKey:kFPSOnKey];
     [self styleChips];
-    [self relayoutAnimated:YES];
+    [self relayoutAnimated:YES save:YES];
 }
 
 - (void)toggleTimer {
     _timerOn = !_timerOn;
     [NSUserDefaults.standardUserDefaults setBool:_timerOn forKey:kTimerOnKey];
     [self styleChips];
-    [self relayoutAnimated:YES];
+    [self relayoutAnimated:YES save:YES];
 }
 
 - (void)toggleDetail {
     _detail = !_detail;
     [NSUserDefaults.standardUserDefaults setBool:_detail forKey:kDetailKey];
     [self styleChips];
-    [self relayoutAnimated:YES];
+    [self relayoutAnimated:YES save:YES];
+}
+
+#pragma mark Sliders
+
+- (void)scaleChanged:(UISlider *)slider {
+    _scale = slider.value;
+    [self updateSliderLabels];
+    [self relayoutAnimated:NO save:NO];   // chưa lưu vị trí: tránh nhảy khi cửa sổ bị kẹp vào mép màn hình
+}
+
+- (void)opacityChanged:(UISlider *)slider {
+    _bgOpacity = slider.value;
+    [self applyBackground];
+    [self updateSliderLabels];
+}
+
+- (void)sliderReleased {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    [defaults setFloat:(float)_scale forKey:kScaleKey];
+    [defaults setFloat:(float)_bgOpacity forKey:kOpacityKey];
+    [self saveFractionFromFrame];
 }
 
 #pragma mark FPS
@@ -505,10 +633,15 @@ static UIWindowScene *FTActiveScene(void) API_AVAILABLE(ios(13.0)) {
 
 - (void)loadSettings {
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-    [defaults registerDefaults:@{ kFPSOnKey: @YES, kTimerOnKey: @YES }];
+    [defaults registerDefaults:@{ kFPSOnKey: @YES,
+                                  kTimerOnKey: @YES,
+                                  kScaleKey: @(kScaleInit),
+                                  kOpacityKey: @(kOpacityInit) }];
     _fpsOn = [defaults boolForKey:kFPSOnKey];
     _timerOn = [defaults boolForKey:kTimerOnKey];
     _detail = [defaults boolForKey:kDetailKey];
+    _scale = MIN(MAX([defaults floatForKey:kScaleKey], kScaleMin), kScaleMax);
+    _bgOpacity = MIN(MAX([defaults floatForKey:kOpacityKey], 0.0f), 1.0f);
 
     NSArray *saved = [defaults arrayForKey:kPositionKey];
     if (saved.count == 2) {
