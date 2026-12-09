@@ -1,6 +1,6 @@
 # FPSTracer
 
-Dylib hiển thị **FPS** dạng cửa sổ nổi cho game iOS dùng Metal (viết cho Minecraft trên iOS).
+Dylib hiển thị **FPS** và **đồng hồ bấm giờ** dạng cửa sổ nổi cho game iOS dùng Metal (viết cho Minecraft trên iOS).
 Chỉ đo và hiển thị, không can thiệp vào gameplay.
 
 ## Tính năng
@@ -10,15 +10,21 @@ Chỉ đo và hiển thị, không can thiệp vào gameplay.
 - Nếu không thấy khung hình Metal nào, tự chuyển sang đo tần số refresh của UI và ghi chú `(UI)` sau số FPS.
 - Màu theo mức FPS: xanh (>= 55), cam (>= 30), đỏ (< 30).
 - Chế độ chi tiết: thời gian khung hình trung bình, khung hình chậm nhất, FPS thấp nhất.
-- Không chiếm focus/bàn phím của game, tự nhớ vị trí và chế độ hiển thị.
+- Đồng hồ bấm giờ tới 1/100 giây: đỏ (chưa chạy), xanh lá (đang chạy), xanh dương (tạm dừng).
+- Bật/tắt riêng từng phần (FPS, Timer, Detail) bằng menu `•••`.
+- Không chiếm focus/bàn phím của game, tự nhớ vị trí và các tuỳ chọn bật/tắt.
 
 ## Cách dùng
 
 | Thao tác | Kết quả |
 | --- | --- |
-| Chạm một lần | Bật/tắt chế độ chi tiết |
-| Giữ lâu | Reset giá trị FPS thấp nhất |
+| Chạm nút `•••` | Mở/đóng menu bật/tắt `FPS` / `Timer` / `Detail` |
+| Chạm vào đồng hồ | Chạy → tạm dừng → chạy tiếp |
+| Giữ lâu trên đồng hồ | Đặt đồng hồ về `00:00.00` |
+| Giữ lâu trên số FPS | Reset giá trị FPS thấp nhất |
 | Kéo | Di chuyển cửa sổ |
+
+Khi tắt cả FPS lẫn Timer, cửa sổ chỉ còn nhãn `FPSTracer` và nút `•••` để bật lại.
 
 ## Build
 
