@@ -1,36 +1,51 @@
 # FPSTracer
 
-Dylib hiển thị **FPS** và **đồng hồ bấm giờ** dạng cửa sổ nổi cho game iOS dùng Metal (viết cho Minecraft trên iOS).
+Dylib hiển thị **FPS** và **đồng hồ bấm giờ** dạng các cửa sổ nổi cho game iOS dùng Metal (viết cho Minecraft trên iOS).
 Chỉ đo và hiển thị, không can thiệp vào gameplay.
 
 ## Tính năng
 
+Mỗi thông số là **một cửa sổ nổi riêng**, kéo thả độc lập và nhớ vị trí riêng:
+
+| Cửa sổ | Nội dung |
+| --- | --- |
+| `FPS` | FPS thật của game. Xanh (>= 55), cam (>= 30), đỏ (< 30) |
+| `Details` | Thời gian khung hình trung bình, khung hình chậm nhất, FPS thấp nhất (mặc định ẩn) |
+| `RT` | Đồng hồ tổng thời gian, tới 1/100 giây |
+| `IGT` | Đồng hồ thời gian trong game, chỉ hiện khi bật **Speedrun mode** |
+| `•••` | Nút nhỏ mở bảng cài đặt, luôn hiện để không bao giờ mất đường vào cài đặt |
+
 - Đếm **FPS thật của game** bằng cách đếm số lần game xin drawable từ `CAMetalLayer`,
   không phụ thuộc tần số refresh của màn hình (ví dụ game khoá 60 FPS trên máy 120 Hz vẫn hiện đúng 60).
-- Nếu không thấy khung hình Metal nào, tự chuyển sang đo tần số refresh của UI và ghi chú `(UI)` sau số FPS.
-- Màu theo mức FPS: xanh (>= 55), cam (>= 30), đỏ (< 30).
-- Chế độ chi tiết: thời gian khung hình trung bình, khung hình chậm nhất, FPS thấp nhất.
-- Đồng hồ bấm giờ tới 1/100 giây: đỏ (chưa chạy), xanh lá (đang chạy), xanh dương (đã dừng thủ công).
-- **Speedrun mode** (dành cho Stick War Legacy, bật bằng nút trong menu): đồng hồ tách làm hai,
-  `RT` là tổng thời gian và `IGT` là thời gian trong game, tự dừng khi game tạm dừng hoặc hết ván
-  (số chuyển sang màu cam) và tự chạy tiếp khi bắt đầu ván mới.
-- Bật/tắt riêng từng phần (FPS, Timer, Detail, Speedrun) bằng menu `•••`.
-- Thanh trượt **Size** (60% đến 180%) đổi kích thước toàn bộ overlay, thanh trượt **Opacity** chỉnh độ đậm của nền
-  (0% là trong suốt hoàn toàn, chữ vẫn có viền bóng đen để dễ đọc).
-- Không chiếm focus/bàn phím của game, tự nhớ vị trí, kích thước, độ mờ và các tuỳ chọn bật/tắt.
+  Nếu không thấy khung hình Metal nào, tự chuyển sang đo tần số refresh của UI và ghi chú `(UI)` sau số FPS.
+- Đồng hồ: đỏ (chưa chạy), xanh lá (đang chạy), xanh dương (đã dừng thủ công).
+- **Speedrun mode** (dành cho Stick War Legacy): `RT` là tổng thời gian, `IGT` là thời gian trong game,
+  tự dừng khi game tạm dừng hoặc hết ván (số chuyển sang màu cam) và tự chạy tiếp khi bắt đầu ván mới.
+- Không chiếm focus/bàn phím của game; nhớ vị trí và toàn bộ thiết lập.
+
+## Cài đặt (chạm vào nút `•••`)
+
+Chọn một mục (`FPS` / `Details` / `IGT` / `RT`) rồi chỉnh riêng cho mục đó:
+
+- **Show**: hiện hoặc ẩn cửa sổ.
+- **Font**: System, SF Mono, Menlo, Courier, Avenir.
+- **Size**: cỡ chữ từ 8 đến 40.
+- **Bg**: độ đậm của nền từ 0% (trong suốt hoàn toàn, chữ vẫn có viền bóng đen để dễ đọc) đến 100%.
+- **Speedrun mode**: bật/tắt `IGT`.
+
+Bảng cài đặt tự ẩn sau **5 giây** không chạm vào (đang giữ thanh trượt thì chưa tính là rảnh). Kéo vào nền bảng để
+di chuyển, nút `✕` hoặc chạm lại `•••` để đóng.
 
 ## Cách dùng
 
 | Thao tác | Kết quả |
 | --- | --- |
-| Chạm nút `•••` | Mở/đóng menu: bật/tắt `FPS` / `Timer` / `Detail` / `Speedrun mode`, thanh trượt `Size` và `Opacity` |
-| Chạm vào đồng hồ | Chạy (từ `00:00.00`) hoặc chạy tiếp sau khi đã dừng. Đang chạy thì chạm không làm gì |
+| Chạm `•••` | Mở/đóng bảng cài đặt |
+| Chạm vào `RT` hoặc `IGT` | Chạy (từ `00:00.00`) hoặc chạy tiếp sau khi đã dừng. Đang chạy thì chạm không làm gì |
 | Giữ lâu trên đồng hồ đang chạy | Dừng thủ công (cả `RT` lẫn `IGT`) |
-| Giữ lâu trên đồng hồ đã dừng | Hỏi `Reset?`: chọn `Yes` để về `00:00.00`, `No` hoặc chờ 5 giây để huỷ |
-| Giữ lâu trên số FPS | Reset giá trị FPS thấp nhất |
-| Kéo | Di chuyển cửa sổ |
-
-Khi tắt cả FPS lẫn Timer, cửa sổ chỉ còn nhãn `FPSTracer` và nút `•••` để bật lại.
+| Giữ lâu trên đồng hồ đã dừng | Hỏi `Reset?` ngay trong cửa sổ đó: `Yes` để về `00:00.00`, `No` hoặc chờ 5 giây để huỷ |
+| Giữ lâu trên `FPS` | Reset giá trị FPS thấp nhất |
+| Kéo bất kỳ cửa sổ nào | Di chuyển cửa sổ đó |
 
 ### Cách `IGT` biết game đang tạm dừng
 
@@ -63,7 +78,10 @@ Sources/
   FTHook.*       hook CAMetalLayer nextDrawable để đếm khung hình
   FTGameState.*  đọc Unity Time.timeScale để biết game đang chạy hay tạm dừng
   FTMeter.*      gom số liệu FPS, thời gian khung hình
-  FTOverlay.*    cửa sổ nổi, cử chỉ, lưu vị trí
+  FTSettings.*   thiết lập từng cửa sổ (hiện/ẩn, font, cỡ chữ, độ mờ nền, vị trí)
+  FTWidget.*     một cửa sổ nổi riêng, kéo thả được
+  FTSettingsPanel.*  bảng cài đặt, tự ẩn sau 5 giây
+  FTOverlay.*    điều phối các cửa sổ, logic đồng hồ RT / IGT
 Makefile
 .github/workflows/build.yml
 ```
