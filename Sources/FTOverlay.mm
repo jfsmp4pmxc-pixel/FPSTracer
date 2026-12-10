@@ -28,6 +28,12 @@ typedef NS_ENUM(NSInteger, FTTimerState) {
     FTTimerPaused,      // người dùng đã dừng (xanh dương)
 };
 
+/// Mỗi đồng hồ (RT, IGT) có trạng thái và thời gian riêng, dừng và reset độc lập nhau.
+typedef struct {
+    FTTimerState state;
+    CFTimeInterval elapsed;
+} FTTimer;
+
 /// Bộ điều phối: mỗi thông số là một cửa sổ riêng (FTWidget), cộng thêm nút mở cài đặt và
 /// bảng cài đặt. Lớp này giữ số liệu FPS và logic của hai đồng hồ RT / IGT.
 @implementation FTOverlay {
@@ -44,13 +50,13 @@ typedef NS_ENUM(NSInteger, FTTimerState) {
     BOOL _started;
     BOOL _created;
 
-    FTTimerState _timerState;
+    FTTimer _rtTimer;             // tổng thời gian, chạy kể cả lúc game tạm dừng
+    FTTimer _igtTimer;            // chỉ cộng khi đang trong trận
     CFTimeInterval _lastTick;
-    CFTimeInterval _rtElapsed;    // tổng thời gian (kể cả lúc game tạm dừng)
-    CFTimeInterval _igtElapsed;   // chỉ cộng khi game đang chạy
-    BOOL _gamePlaying;            // kết quả lần đọc trạng thái game gần nhất
+    BOOL _inMatch;                // kết quả lần đọc trạng thái game gần nhất
 
     FTWidget *_confirmWidget;     // cửa sổ đang hiện hộp hỏi reset
+    FTItem _confirmItem;
     NSInteger _confirmToken;
 }
 
@@ -104,8 +110,8 @@ typedef NS_ENUM(NSInteger, FTTimerState) {
 
     __weak FTOverlay *weakSelf = self;
     _fps.onLongPress = ^{ [weakSelf resetLowFPS]; };
-    _rt.onTap  = ^{ [weakSelf timerTap]; };
-    _igt.onTap = ^{ [weakSelf timerTap]; };
+    _rt.onTap  = ^{ [weakSelf timerTapOnItem:FTItemRT]; };
+    _igt.onTap = ^{ [weakSelf timerTapOnItem:FTItemIGT]; };
     _rt.onLongPress  = ^{ [weakSelf timerLongPressOnItem:FTItemRT]; };
     _igt.onLongPress = ^{ [weakSelf timerLongPressOnItem:FTItemIGT]; };
     _gear.onTap = ^{ [weakSelf toggleSettings]; };
@@ -114,7 +120,7 @@ typedef NS_ENUM(NSInteger, FTTimerState) {
     _panel.onItemChanged = ^(FTItem item) { [weakSelf itemChanged:item]; };
     _panel.onSpeedrunChanged = ^{ [weakSelf speedrunChanged]; };
 
-    _gamePlaying = YES;
+    _inMatch = YES;
     [self updateTimerLabels];
     [self applyVisibility];
 
@@ -208,6 +214,14 @@ typedef NS_ENUM(NSInteger, FTTimerState) {
 
 #pragma mark Timer
 
+- (FTTimer *)timerForItem:(FTItem)item {
+    return (item == FTItemIGT) ? &_igtTimer : &_rtTimer;
+}
+
+- (BOOL)anyTimerRunning {
+    return _rtTimer.state == FTTimerRunning || _igtTimer.state == FTTimerRunning;
+}
+
 - (void)startClock {
     if (_clockTimer) return;
     __weak FTOverlay *weakSelf = self;
@@ -222,89 +236,111 @@ typedef NS_ENUM(NSInteger, FTTimerState) {
     _clockTimer = nil;
 }
 
-/// Cộng thời gian trôi qua kể từ nhịp trước. RT luôn cộng; IGT chỉ cộng khi game đang chạy.
+/// IGT chỉ tính khi đang trong trận: game không tạm dừng (timeScale > 0) và, nếu người dùng đã
+/// đánh dấu scene trận đấu trong cài đặt, scene hiện tại phải nằm trong số đó (nên menu, bản đồ,
+/// cửa hàng... không được tính). Không đọc được tên scene thì chỉ dựa vào timeScale.
+- (BOOL)detectInMatch {
+    FTGameState *game = [FTGameState shared];
+    if (![game isPlaying]) return NO;
+
+    NSArray<NSString *> *matchScenes = FTSettings.shared.matchScenes;
+    if (matchScenes.count == 0) return YES;
+
+    NSString *scene = [game sceneName];
+    return scene == nil || [matchScenes containsObject:scene];
+}
+
+/// Cộng thời gian trôi qua kể từ nhịp trước cho từng đồng hồ đang chạy.
+/// RT luôn cộng; IGT chỉ cộng khi đang trong trận.
 - (void)clockTick {
-    if (_timerState != FTTimerRunning) return;
+    if (![self anyTimerRunning]) return;
 
     CFTimeInterval now = CACurrentMediaTime();
     CFTimeInterval dt = MAX(now - _lastTick, 0);
     _lastTick = now;
 
-    _rtElapsed += dt;
-    // Chỉ đọc trạng thái game khi bật Speedrun (khi đó IGT mới được hiện).
-    _gamePlaying = FTSettings.shared.speedrun ? [[FTGameState shared] isPlaying] : YES;
-    if (_gamePlaying && dt < kMaxIGTStep) {
-        _igtElapsed += dt;
+    if (_rtTimer.state == FTTimerRunning) {
+        _rtTimer.elapsed += dt;
+    }
+    if (_igtTimer.state == FTTimerRunning) {
+        // Chỉ đọc trạng thái game khi bật Speedrun (khi đó IGT mới được hiện).
+        _inMatch = FTSettings.shared.speedrun ? [self detectInMatch] : YES;
+        if (_inMatch && dt < kMaxIGTStep) {
+            _igtTimer.elapsed += dt;
+        }
     }
     [self updateTimerLabels];
+}
+
+- (UIColor *)colorForState:(FTTimerState)state {
+    switch (state) {
+        case FTTimerIdle:    return [UIColor colorWithRed:1.00 green:0.27 blue:0.23 alpha:1.0];
+        case FTTimerRunning: return [UIColor colorWithRed:0.30 green:0.85 blue:0.39 alpha:1.0];
+        case FTTimerPaused:  return [UIColor colorWithRed:0.35 green:0.65 blue:1.00 alpha:1.0];
+    }
+    return UIColor.whiteColor;
 }
 
 - (void)updateTimerLabels {
-    UIColor *red    = [UIColor colorWithRed:1.00 green:0.27 blue:0.23 alpha:1.0];
-    UIColor *green  = [UIColor colorWithRed:0.30 green:0.85 blue:0.39 alpha:1.0];
-    UIColor *blue   = [UIColor colorWithRed:0.35 green:0.65 blue:1.00 alpha:1.0];
-    UIColor *orange = [UIColor colorWithRed:1.00 green:0.70 blue:0.20 alpha:1.0];
-
-    UIColor *rtColor;
-    UIColor *igtColor;
-    switch (_timerState) {
-        case FTTimerIdle:
-            rtColor = igtColor = red;
-            break;
-        case FTTimerRunning:
-            rtColor = green;
-            // Cam: đồng hồ đang chạy nhưng IGT tự dừng vì game đang tạm dừng/hết ván.
-            igtColor = _gamePlaying ? green : orange;
-            break;
-        case FTTimerPaused:
-            rtColor = igtColor = blue;
-            break;
-    }
-
-    NSString *rtText = FTFormatTime(_rtElapsed);
+    NSString *rtText = FTFormatTime(_rtTimer.elapsed);
     _rt.text = FTSettings.shared.speedrun ? [@"RT  " stringByAppendingString:rtText] : rtText;
-    _rt.textColor = rtColor;
+    _rt.textColor = [self colorForState:_rtTimer.state];
 
     // Dấu ? báo không đọc được trạng thái game: IGT lúc này chạy giống hệt RT.
     NSString *igtPrefix = [FTGameState shared].available ? @"IGT " : @"IGT?";
-    _igt.text = [igtPrefix stringByAppendingString:FTFormatTime(_igtElapsed)];
-    _igt.textColor = igtColor;
+    _igt.text = [igtPrefix stringByAppendingString:FTFormatTime(_igtTimer.elapsed)];
+
+    // Cam: IGT đang chạy nhưng tự dừng vì game không ở trong trận (pause, cửa hàng, menu...).
+    if (_igtTimer.state == FTTimerRunning && !_inMatch) {
+        _igt.textColor = [UIColor colorWithRed:1.00 green:0.70 blue:0.20 alpha:1.0];
+    } else {
+        _igt.textColor = [self colorForState:_igtTimer.state];
+    }
 }
 
-/// Chạm (trên RT hoặc IGT): chạy từ 00:00.00 hoặc chạy tiếp sau khi dừng. Đang chạy thì chạm
-/// không làm gì, tránh lỡ tay dừng đồng hồ giữa ván.
-- (void)timerTap {
-    if (_timerState == FTTimerRunning) return;
+/// Chạm vào một đồng hồ: chạy từ 00:00.00 hoặc chạy tiếp sau khi dừng, chỉ riêng đồng hồ đó.
+/// Đang chạy thì chạm không làm gì, tránh lỡ tay dừng giữa ván.
+- (void)timerTapOnItem:(FTItem)item {
+    FTTimer *timer = [self timerForItem:item];
+    if (timer->state == FTTimerRunning) return;
 
-    _lastTick = CACurrentMediaTime();
-    _timerState = FTTimerRunning;
-    [self startClock];
+    BOOL clockWasRunning = [self anyTimerRunning];
+    [self clockTick];   // chốt thời gian của đồng hồ còn lại trước khi đổi trạng thái
+    timer->state = FTTimerRunning;
+    if (!clockWasRunning) {
+        _lastTick = CACurrentMediaTime();
+        [self startClock];
+    }
     [self updateTimerLabels];
 }
 
-/// Giữ lâu: đang chạy thì dừng thủ công (cả RT lẫn IGT); đang dừng thì hỏi có reset không.
+/// Giữ lâu trên một đồng hồ: đang chạy thì chỉ dừng đồng hồ đó (cái còn lại vẫn chạy);
+/// đang dừng thì hỏi có reset đồng hồ đó không.
 - (void)timerLongPressOnItem:(FTItem)item {
-    if (_timerState == FTTimerRunning) {
+    FTTimer *timer = [self timerForItem:item];
+
+    if (timer->state == FTTimerRunning) {
         [self clockTick];   // chốt nốt phần thời gian từ nhịp cuối đến lúc dừng
-        _timerState = FTTimerPaused;
-        [self stopClock];
+        timer->state = FTTimerPaused;
+        if (![self anyTimerRunning]) [self stopClock];
         [self updateTimerLabels];
         [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium] impactOccurred];
-    } else if (_timerState == FTTimerPaused) {
-        [self askResetOnWidget:[self widgetForItem:item]];
+    } else if (timer->state == FTTimerPaused) {
+        [self askResetOnItem:item];
         [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium] impactOccurred];
     }
 }
 
-- (void)askResetOnWidget:(FTWidget *)widget {
+- (void)askResetOnItem:(FTItem)item {
     if (_confirmWidget) [_confirmWidget hideConfirm];
-    _confirmWidget = widget;
+    _confirmWidget = [self widgetForItem:item];
+    _confirmItem = item;
     NSInteger token = ++_confirmToken;
 
     __weak FTOverlay *weakSelf = self;
-    [widget showConfirmWithTitle:@"Reset?"
-                             yes:^{ [weakSelf confirmReset]; }
-                              no:^{ [weakSelf cancelReset]; }];
+    [_confirmWidget showConfirmWithTitle:@"Reset?"
+                                     yes:^{ [weakSelf confirmReset]; }
+                                      no:^{ [weakSelf cancelReset]; }];
 
     // Tự đóng nếu không ai trả lời, để không che mất đồng hồ.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kConfirmTimeout * NSEC_PER_SEC)),
@@ -321,12 +357,12 @@ typedef NS_ENUM(NSInteger, FTTimerState) {
     _confirmWidget = nil;
 }
 
+/// Chỉ reset đồng hồ đang hỏi; đồng hồ kia giữ nguyên.
 - (void)confirmReset {
-    [self stopClock];
-    _timerState = FTTimerIdle;
-    _rtElapsed = 0;
-    _igtElapsed = 0;
-    _gamePlaying = YES;
+    FTTimer *timer = [self timerForItem:_confirmItem];
+    timer->state = FTTimerIdle;
+    timer->elapsed = 0;
+    if (![self anyTimerRunning]) [self stopClock];
     [self updateTimerLabels];
     [self cancelReset];
 }

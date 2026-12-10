@@ -67,6 +67,24 @@ static CGFloat FTClamp(CGFloat value, CGFloat lo, CGFloat hi) {
     [_defaults setBool:speedrun forKey:[kPrefix stringByAppendingString:@"speedrun"]];
 }
 
+#pragma mark Match scenes
+
+- (NSArray<NSString *> *)matchScenes {
+    NSArray *saved = [_defaults arrayForKey:[kPrefix stringByAppendingString:@"matchScenes"]];
+    return saved ?: @[];
+}
+
+- (BOOL)isMatchScene:(NSString *)name {
+    return [self.matchScenes containsObject:name];
+}
+
+- (void)setMatchScene:(NSString *)name marked:(BOOL)marked {
+    NSMutableArray<NSString *> *scenes = [self.matchScenes mutableCopy];
+    [scenes removeObject:name];
+    if (marked) [scenes addObject:name];
+    [_defaults setObject:scenes forKey:[kPrefix stringByAppendingString:@"matchScenes"]];
+}
+
 #pragma mark Per item
 
 - (BOOL)isVisibleForItem:(FTItem)item {

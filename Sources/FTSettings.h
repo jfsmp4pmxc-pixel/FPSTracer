@@ -46,6 +46,11 @@ static const CGFloat kFTFontSizeMax = 40.0;
 
 @property (nonatomic) CGPoint panelPosition;
 
+/// Tên các scene Unity mà người dùng đã đánh dấu là "đang trong trận". Rỗng nghĩa là mọi scene đều tính.
+@property (nonatomic, readonly) NSArray<NSString *> *matchScenes;
+- (BOOL)isMatchScene:(NSString *)name;
+- (void)setMatchScene:(NSString *)name marked:(BOOL)marked;
+
 + (NSString *)titleForItem:(FTItem)item;
 + (NSArray<NSString *> *)fontNames;
 /// Font đậm theo chỉ số trong `+fontNames`; rơi về font hệ thống nếu máy không có.

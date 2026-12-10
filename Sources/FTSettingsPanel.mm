@@ -1,11 +1,12 @@
 #import "FTSettingsPanel.h"
+#import "FTGameState.h"
 #import "FTWidget.h"
 
 /// Thời gian không chạm vào bảng trước khi nó tự ẩn (giây).
 static const NSTimeInterval kIdleHideDelay = 5.0;
 
 static const CGFloat kPanelWidth  = 236.0;
-static const CGFloat kPanelHeight = 288.0;
+static const CGFloat kPanelHeight = 358.0;
 static const CGFloat kInset       = 12.0;
 
 @interface FTSettingsPanel () <UIGestureRecognizerDelegate>
@@ -23,9 +24,12 @@ static const CGFloat kInset       = 12.0;
     UILabel *_opacityLabel;
     UISlider *_opacitySlider;
     UISwitch *_speedrunSwitch;
+    UILabel *_statusLabel;
+    UIButton *_sceneButton;
 
     FTItem _current;
     NSTimer *_idleTimer;
+    NSTimer *_statusTimer;
     BOOL _touching;
     BOOL _shown;
 
@@ -143,7 +147,18 @@ static const CGFloat kInset       = 12.0;
     [self makeLabelWithText:@"Speedrun mode (IGT)" frame:CGRectMake(kInset, 230, 150, 30)];
     _speedrunSwitch = [self makeSwitchAtY:230 action:@selector(speedrunChanged)];
 
-    UILabel *hint = [self makeLabelWithText:@"Auto-hides after 5 s idle" frame:CGRectMake(kInset, 264, kPanelWidth - 2 * kInset, 16)];
+    // Trạng thái game theo thời gian thực, để biết IGT đang dựa vào tín hiệu nào.
+    _statusLabel = [self makeLabelWithText:@"" frame:CGRectMake(kInset, 266, kPanelWidth - 2 * kInset, 32)];
+    _statusLabel.font = [UIFont monospacedDigitSystemFontOfSize:10 weight:UIFontWeightMedium];
+    _statusLabel.numberOfLines = 2;
+    _statusLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.75];
+
+    _sceneButton = [self makeButtonWithTitle:@"Mark this scene as match"
+                                       frame:CGRectMake(kInset, 302, kPanelWidth - 2 * kInset, 28)
+                                      action:@selector(toggleMatchScene)];
+    _sceneButton.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+
+    UILabel *hint = [self makeLabelWithText:@"Auto-hides after 5 s idle" frame:CGRectMake(kInset, 336, kPanelWidth - 2 * kInset, 16)];
     hint.font = [UIFont systemFontOfSize:10];
     hint.textColor = [UIColor colorWithWhite:1.0 alpha:0.5];
 }
@@ -165,6 +180,7 @@ static const CGFloat kInset       = 12.0;
         self->_window.alpha = 1;
     }];
     [self restartIdleTimer];
+    [self startStatusTimer];
 }
 
 - (void)hide {
@@ -173,6 +189,8 @@ static const CGFloat kInset       = 12.0;
     _touching = NO;
     [_idleTimer invalidate];
     _idleTimer = nil;
+    [_statusTimer invalidate];
+    _statusTimer = nil;
     [UIView animateWithDuration:0.15 animations:^{
         self->_window.alpha = 0;
     } completion:^(BOOL finished) {
@@ -248,6 +266,64 @@ static const CGFloat kInset       = 12.0;
     if (self.onItemChanged) self.onItemChanged(_current);
 }
 
+#pragma mark Game status
+
+- (void)startStatusTimer {
+    [_statusTimer invalidate];
+    __weak FTSettingsPanel *weakSelf = self;
+    _statusTimer = [NSTimer timerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *timer) {
+        [weakSelf refreshStatus];
+    }];
+    [[NSRunLoop mainRunLoop] addTimer:_statusTimer forMode:NSRunLoopCommonModes];
+    [self refreshStatus];
+}
+
+/// Hiện giá trị mà IGT đang đọc, và nút đánh dấu scene hiện tại là scene trận đấu.
+- (void)refreshStatus {
+    FTSettings *settings = FTSettings.shared;
+    FTGameState *game = [FTGameState shared];
+    BOOL enabled = NO;
+    NSString *buttonTitle = @"Mark this scene as match";
+
+    if (!settings.speedrun) {
+        _statusLabel.text = @"Speedrun mode is off";
+    } else {
+        float timeScale = [game timeScale];
+        if (timeScale < 0) {
+            _statusLabel.text = @"Unity runtime not found:\nIGT follows RT";
+        } else {
+            NSString *scene = [game sceneName];
+            BOOL marked = scene && [settings isMatchScene:scene];
+            NSString *verdict;
+            if (settings.matchScenes.count == 0) {
+                verdict = @"no scene marked: every scene counts";
+            } else {
+                verdict = marked ? @"marked as match" : @"not a match scene";
+            }
+            _statusLabel.text = [NSString stringWithFormat:@"timeScale %.1f  scene: %@\n%@",
+                                 timeScale, scene ?: @"?", verdict];
+            if (scene) {
+                enabled = YES;
+                if (marked) buttonTitle = @"Unmark this scene";
+            } else {
+                buttonTitle = @"Scene name unreadable";
+            }
+        }
+    }
+
+    [_sceneButton setTitle:buttonTitle forState:UIControlStateNormal];
+    _sceneButton.enabled = enabled;
+    _sceneButton.alpha = enabled ? 1.0 : 0.4;
+}
+
+- (void)toggleMatchScene {
+    NSString *scene = [[FTGameState shared] sceneName];
+    if (!scene) return;
+    FTSettings *settings = FTSettings.shared;
+    [settings setMatchScene:scene marked:![settings isMatchScene:scene]];
+    [self refreshStatus];
+}
+
 #pragma mark Actions
 
 - (void)segmentChanged {
@@ -291,6 +367,7 @@ static const CGFloat kInset       = 12.0;
 - (void)speedrunChanged {
     FTSettings.shared.speedrun = _speedrunSwitch.on;
     [self reload];
+    [self refreshStatus];
     if (self.onSpeedrunChanged) self.onSpeedrunChanged();
 }
 
