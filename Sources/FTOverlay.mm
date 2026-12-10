@@ -1,4 +1,5 @@
 #import "FTOverlay.h"
+#import "FTGameState.h"
 #import "FTMeter.h"
 
 #import <UIKit/UIKit.h>
@@ -7,6 +8,7 @@ static NSString *const kPositionKey = @"FPSTracer.position";
 static NSString *const kDetailKey   = @"FPSTracer.detail";
 static NSString *const kFPSOnKey    = @"FPSTracer.fpsOn";
 static NSString *const kTimerOnKey  = @"FPSTracer.timerOn";
+static NSString *const kSpeedrunKey = @"FPSTracer.speedrun";
 static NSString *const kScaleKey    = @"FPSTracer.scale";
 static NSString *const kOpacityKey  = @"FPSTracer.bgOpacity";
 
@@ -15,23 +17,23 @@ static const CGFloat kWidth        = 168.0;
 static const CGFloat kRowHeight    = 28.0;
 static const CGFloat kDetailHeight = 18.0;
 
-// Menu cài đặt có kích thước cố định để thanh trượt luôn dễ dùng.
+// Menu cài đặt có kích thước cố định để nút và thanh trượt luôn dễ dùng.
 static const CGFloat kGearSize     = 22.0;
 static const CGFloat kMenuWidth    = 196.0;
-static const CGFloat kMenuHeight   = 96.0;
+static const CGFloat kMenuHeight   = 122.0;
 static const CGFloat kMargin       = 4.0;
 
-static const float kScaleMin   = 0.6f;
-static const float kScaleMax   = 1.8f;
-static const float kScaleInit  = 1.0f;
+static const float kScaleMin    = 0.6f;
+static const float kScaleMax    = 1.8f;
+static const float kScaleInit   = 1.0f;
 static const float kOpacityInit = 0.5f;
 
-/// Font mono của hệ thống: trên iOS đây chính là SF Mono. Máy iOS 12 chưa có
-/// monospacedSystemFont nên dùng số cách đều của font hệ thống làm phương án dự phòng.
-static UIFont *FTMono(CGFloat size, UIFontWeight weight) {
-    if (@available(iOS 13.0, *)) {
-        return [UIFont monospacedSystemFontOfSize:size weight:weight];
-    }
+/// Sau bao lâu thì hộp xác nhận reset tự đóng (giây).
+static const NSTimeInterval kConfirmTimeout = 5.0;
+/// Khoảng cách giữa hai nhịp đồng hồ lớn hơn mức này (app bị treo/nền) thì không tính vào IGT.
+static const CFTimeInterval kMaxIGTStep = 0.5;
+
+static UIFont *FTFont(CGFloat size, UIFontWeight weight) {
     return [UIFont monospacedDigitSystemFontOfSize:size weight:weight];
 }
 
@@ -43,11 +45,20 @@ static void FTApplyShadow(UILabel *label) {
     label.layer.shadowOpacity = 1.0;
 }
 
-/// Trạng thái của đồng hồ bấm giờ.
+static NSString *FTFormatTime(CFTimeInterval elapsed) {
+    if (elapsed < 0) elapsed = 0;
+    int whole = (int)floor(elapsed);
+    int minutes = whole / 60;
+    int seconds = whole % 60;
+    int hundredths = (int)((elapsed - whole) * 100);
+    return [NSString stringWithFormat:@"%02d:%02d.%02d", minutes, seconds, hundredths];
+}
+
+/// Trạng thái (thủ công) của đồng hồ bấm giờ.
 typedef NS_ENUM(NSInteger, FTTimerState) {
     FTTimerIdle = 0,    // chưa chạy (đỏ)
     FTTimerRunning,     // đang chạy (xanh lá)
-    FTTimerPaused,      // tạm dừng (xanh dương)
+    FTTimerPaused,      // người dùng đã dừng (xanh dương)
 };
 
 #pragma mark - Window
@@ -96,25 +107,34 @@ static UIWindowScene *FTActiveScene(void) API_AVAILABLE(ios(13.0)) {
     UIView *_pill;
     UILabel *_fpsLabel;
     UILabel *_detailLabel;
-    UILabel *_timerLabel;
+    UILabel *_timerLabel;     // RT (hoặc timer duy nhất khi tắt Speedrun)
+    UILabel *_igtLabel;       // IGT, chỉ hiện ở chế độ Speedrun
     UILabel *_hintLabel;
     UIButton *_gearButton;
+
+    // Hộp xác nhận reset, thay thế các hàng timer khi hiện.
+    UIView *_confirmView;
+    UILabel *_confirmLabel;
+    UIButton *_confirmYes;
+    UIButton *_confirmNo;
 
     UIView *_menuView;
     UIButton *_fpsChip;
     UIButton *_timerChip;
     UIButton *_detailChip;
+    UIButton *_speedrunChip;
     UILabel *_sizeLabel;
     UISlider *_sizeSlider;
     UILabel *_opacityLabel;
     UISlider *_opacitySlider;
 
     NSTimer *_refreshTimer;   // lấy mẫu FPS mỗi 0.5s
-    NSTimer *_clockTimer;     // cập nhật số đồng hồ khi đang chạy
+    NSTimer *_clockTimer;     // nhịp đồng hồ khi đang chạy
 
     BOOL _started;
     BOOL _fpsOn;
     BOOL _timerOn;
+    BOOL _speedrun;
     BOOL _detail;
     BOOL _menuOpen;
     CGFloat _scale;           // kích thước overlay (kScaleMin...kScaleMax)
@@ -122,8 +142,13 @@ static UIWindowScene *FTActiveScene(void) API_AVAILABLE(ios(13.0)) {
     CGPoint _fraction;        // vị trí theo tỉ lệ màn hình (0...1), giữ nguyên khi xoay máy
 
     FTTimerState _timerState;
-    CFTimeInterval _timerStart;
-    CFTimeInterval _timerElapsed;
+    CFTimeInterval _lastTick;
+    CFTimeInterval _rtElapsed;    // tổng thời gian (kể cả lúc game tạm dừng)
+    CFTimeInterval _igtElapsed;   // chỉ cộng khi game đang chạy
+    BOOL _gamePlaying;            // kết quả lần đọc trạng thái game gần nhất
+
+    BOOL _confirmReset;
+    NSInteger _confirmToken;
 
     CGPoint _dragStartTouch;
     CGPoint _dragStartOrigin;
@@ -168,10 +193,21 @@ static UIWindowScene *FTActiveScene(void) API_AVAILABLE(ios(13.0)) {
     return label;
 }
 
+/// Chạm: chạy/chạy tiếp. Giữ lâu: dừng thủ công, giữ lâu lần nữa: hỏi reset.
+- (void)attachTimerGesturesTo:(UIView *)view {
+    view.userInteractionEnabled = YES;
+    [view addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self
+                                                                       action:@selector(handleTimerTap:)]];
+    [view addGestureRecognizer:[[UILongPressGestureRecognizer alloc] initWithTarget:self
+                                                                             action:@selector(handleTimerLongPress:)]];
+}
+
 - (UIButton *)makeChipWithTitle:(NSString *)title action:(SEL)action {
     UIButton *chip = [UIButton buttonWithType:UIButtonTypeCustom];
     [chip setTitle:title forState:UIControlStateNormal];
-    chip.titleLabel.font = FTMono(11, UIFontWeightSemibold);
+    chip.titleLabel.font = FTFont(11, UIFontWeightSemibold);
+    chip.titleLabel.adjustsFontSizeToFitWidth = YES;
+    chip.titleLabel.minimumScaleFactor = 0.6;
     chip.layer.cornerRadius = 6.0;
     chip.layer.masksToBounds = YES;
     [chip addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
@@ -181,7 +217,7 @@ static UIWindowScene *FTActiveScene(void) API_AVAILABLE(ios(13.0)) {
 
 - (UILabel *)makeMenuLabel {
     UILabel *label = [[UILabel alloc] init];
-    label.font = FTMono(10, UIFontWeightMedium);
+    label.font = FTFont(10, UIFontWeightMedium);
     label.textColor = [UIColor colorWithWhite:1.0 alpha:0.9];
     label.textAlignment = NSTextAlignmentLeft;
     label.adjustsFontSizeToFitWidth = YES;
@@ -203,6 +239,20 @@ static UIWindowScene *FTActiveScene(void) API_AVAILABLE(ios(13.0)) {
      forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
     [_menuView addSubview:slider];
     return slider;
+}
+
+- (UIButton *)makeConfirmButtonWithTitle:(NSString *)title color:(UIColor *)color action:(SEL)action {
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom];
+    [button setTitle:title forState:UIControlStateNormal];
+    [button setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    button.titleLabel.adjustsFontSizeToFitWidth = YES;
+    button.titleLabel.minimumScaleFactor = 0.6;
+    button.backgroundColor = color;
+    button.layer.cornerRadius = 6.0;
+    button.layer.masksToBounds = YES;
+    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    [_confirmView addSubview:button];
+    return button;
 }
 
 - (void)show {
@@ -245,14 +295,14 @@ static UIWindowScene *FTActiveScene(void) API_AVAILABLE(ios(13.0)) {
     _detailLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.85];
     [_pill addSubview:_detailLabel];
 
-    // Timer
+    // Timer: RT và IGT dùng chung cách điều khiển
     _timerLabel = [self makeLabel];
-    _timerLabel.userInteractionEnabled = YES;
-    [_timerLabel addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self
-                                                                              action:@selector(handleTimerTap:)]];
-    [_timerLabel addGestureRecognizer:[[UILongPressGestureRecognizer alloc] initWithTarget:self
-                                                                                    action:@selector(handleTimerLongPress:)]];
+    [self attachTimerGesturesTo:_timerLabel];
     [_pill addSubview:_timerLabel];
+
+    _igtLabel = [self makeLabel];
+    [self attachTimerGesturesTo:_igtLabel];
+    [_pill addSubview:_igtLabel];
 
     // Hiện khi cả FPS và Timer đều tắt, để vẫn còn chỗ nhìn thấy nút menu.
     _hintLabel = [self makeLabel];
@@ -260,12 +310,27 @@ static UIWindowScene *FTActiveScene(void) API_AVAILABLE(ios(13.0)) {
     _hintLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.7];
     [_pill addSubview:_hintLabel];
 
+    // Hộp xác nhận reset
+    _confirmView = [[UIView alloc] init];
+    [_pill addSubview:_confirmView];
+    _confirmLabel = [self makeLabel];
+    _confirmLabel.text = @"Reset?";
+    _confirmLabel.textColor = UIColor.whiteColor;
+    [_confirmView addSubview:_confirmLabel];
+    _confirmYes = [self makeConfirmButtonWithTitle:@"Yes"
+                                             color:[UIColor colorWithRed:0.85 green:0.22 blue:0.20 alpha:1.0]
+                                            action:@selector(confirmReset)];
+    _confirmNo  = [self makeConfirmButtonWithTitle:@"No"
+                                             color:[UIColor colorWithWhite:1.0 alpha:0.25]
+                                            action:@selector(cancelReset)];
+
     // Menu cài đặt
     _menuView = [[UIView alloc] init];
     [_pill addSubview:_menuView];
-    _fpsChip    = [self makeChipWithTitle:@"FPS"    action:@selector(toggleFPS)];
-    _timerChip  = [self makeChipWithTitle:@"Timer"  action:@selector(toggleTimer)];
-    _detailChip = [self makeChipWithTitle:@"Detail" action:@selector(toggleDetail)];
+    _fpsChip      = [self makeChipWithTitle:@"FPS"           action:@selector(toggleFPS)];
+    _timerChip    = [self makeChipWithTitle:@"Timer"         action:@selector(toggleTimer)];
+    _detailChip   = [self makeChipWithTitle:@"Detail"        action:@selector(toggleDetail)];
+    _speedrunChip = [self makeChipWithTitle:@"Speedrun mode" action:@selector(toggleSpeedrun)];
     _sizeLabel    = [self makeMenuLabel];
     _opacityLabel = [self makeMenuLabel];
     _sizeSlider    = [self makeSliderWithMin:kScaleMin max:kScaleMax action:@selector(scaleChanged:)];
@@ -275,7 +340,7 @@ static UIWindowScene *FTActiveScene(void) API_AVAILABLE(ios(13.0)) {
     [self updateSliderLabels];
 
     _gearButton = [UIButton buttonWithType:UIButtonTypeCustom];
-    _gearButton.titleLabel.font = FTMono(14, UIFontWeightHeavy);
+    _gearButton.titleLabel.font = FTFont(14, UIFontWeightHeavy);
     [_gearButton setTitle:@"•••" forState:UIControlStateNormal];
     [_gearButton addTarget:self action:@selector(toggleMenu) forControlEvents:UIControlEventTouchUpInside];
     [_pill addSubview:_gearButton];
@@ -285,8 +350,9 @@ static UIWindowScene *FTActiveScene(void) API_AVAILABLE(ios(13.0)) {
     pan.delegate = self;
     [_pill addGestureRecognizer:pan];
 
+    _gamePlaying = YES;
     [self styleChips];
-    [self updateTimerLabel];
+    [self updateTimerLabels];
 
     CGSize size = [self applyLayout];
     frame.size = size;
@@ -323,15 +389,22 @@ static UIWindowScene *FTActiveScene(void) API_AVAILABLE(ios(13.0)) {
     CGFloat contentW = kWidth * s;
     CGFloat width = _menuOpen ? MAX(contentW, kMenuWidth) : contentW;
     BOOL anyRow = _fpsOn || _timerOn;
+    BOOL showTimers = _timerOn && !_confirmReset;
 
-    _fpsLabel.font    = FTMono(17 * s, UIFontWeightBold);
-    _timerLabel.font  = FTMono(17 * s, UIFontWeightBold);
-    _detailLabel.font = FTMono(10 * s, UIFontWeightMedium);
-    _hintLabel.font   = FTMono(12 * s, UIFontWeightSemibold);
+    _fpsLabel.font    = FTFont(17 * s, UIFontWeightBold);
+    _timerLabel.font  = FTFont(17 * s, UIFontWeightBold);
+    _igtLabel.font    = FTFont(17 * s, UIFontWeightBold);
+    _detailLabel.font = FTFont(10 * s, UIFontWeightMedium);
+    _hintLabel.font   = FTFont(12 * s, UIFontWeightSemibold);
+    _confirmLabel.font = FTFont(14 * s, UIFontWeightBold);
+    _confirmYes.titleLabel.font = FTFont(13 * s, UIFontWeightBold);
+    _confirmNo.titleLabel.font  = FTFont(13 * s, UIFontWeightBold);
 
     _fpsLabel.hidden = !_fpsOn;
     _detailLabel.hidden = !(_fpsOn && _detail);
-    _timerLabel.hidden = !_timerOn;
+    _timerLabel.hidden = !showTimers;
+    _igtLabel.hidden = !(showTimers && _speedrun);
+    _confirmView.hidden = !(_timerOn && _confirmReset);
     _hintLabel.hidden = anyRow;
     _menuView.hidden = !_menuOpen;
 
@@ -352,8 +425,23 @@ static UIWindowScene *FTActiveScene(void) API_AVAILABLE(ios(13.0)) {
         }
     }
     if (_timerOn) {
-        _timerLabel.frame = CGRectMake(inset, y, rowWidth(y), rowH);
-        y += rowH;
+        if (_confirmReset) {
+            CGFloat w = rowWidth(y);
+            CGFloat labelW = w * 0.38;
+            CGFloat buttonW = (w - labelW - 8) / 2.0;
+            _confirmView.frame = CGRectMake(inset, y, w, rowH);
+            _confirmLabel.frame = CGRectMake(0, 0, labelW, rowH);
+            _confirmYes.frame = CGRectMake(labelW + 4, 3, buttonW, rowH - 6);
+            _confirmNo.frame  = CGRectMake(labelW + 4 + buttonW + 4, 3, buttonW, rowH - 6);
+            y += rowH;
+        } else {
+            _timerLabel.frame = CGRectMake(inset, y, rowWidth(y), rowH);
+            y += rowH;
+            if (_speedrun) {
+                _igtLabel.frame = CGRectMake(inset, y, rowWidth(y), rowH);
+                y += rowH;
+            }
+        }
     }
     if (!anyRow) {
         _hintLabel.frame = CGRectMake(inset, 0, rowWidth(0), rowH);
@@ -366,17 +454,18 @@ static UIWindowScene *FTActiveScene(void) API_AVAILABLE(ios(13.0)) {
         _menuView.frame = CGRectMake(0, y, width, kMenuHeight);
 
         CGFloat chipW = (width - 2 * inset - 8) / 3.0;
-        _fpsChip.frame    = CGRectMake(inset, 4, chipW, 24);
-        _timerChip.frame  = CGRectMake(inset + chipW + 4, 4, chipW, 24);
-        _detailChip.frame = CGRectMake(inset + 2 * (chipW + 4), 4, chipW, 24);
+        _fpsChip.frame      = CGRectMake(inset, 4, chipW, 24);
+        _timerChip.frame    = CGRectMake(inset + chipW + 4, 4, chipW, 24);
+        _detailChip.frame   = CGRectMake(inset + 2 * (chipW + 4), 4, chipW, 24);
+        _speedrunChip.frame = CGRectMake(inset, 32, width - 2 * inset, 24);
 
         CGFloat labelW = 82;
         CGFloat sliderX = inset + labelW + 4;
         CGFloat sliderW = width - sliderX - inset;
-        _sizeLabel.frame     = CGRectMake(inset, 34, labelW, 24);
-        _sizeSlider.frame    = CGRectMake(sliderX, 34, sliderW, 24);
-        _opacityLabel.frame  = CGRectMake(inset, 64, labelW, 24);
-        _opacitySlider.frame = CGRectMake(sliderX, 64, sliderW, 24);
+        _sizeLabel.frame     = CGRectMake(inset, 62, labelW, 24);
+        _sizeSlider.frame    = CGRectMake(sliderX, 62, sliderW, 24);
+        _opacityLabel.frame  = CGRectMake(inset, 92, labelW, 24);
+        _opacitySlider.frame = CGRectMake(sliderX, 92, sliderW, 24);
         y += kMenuHeight;
     }
     return CGSizeMake(width, y);
@@ -417,6 +506,7 @@ static UIWindowScene *FTActiveScene(void) API_AVAILABLE(ios(13.0)) {
     [self styleChip:_fpsChip on:_fpsOn];
     [self styleChip:_timerChip on:_timerOn];
     [self styleChip:_detailChip on:_detail];
+    [self styleChip:_speedrunChip on:_speedrun];
     [_gearButton setTitleColor:(_menuOpen ? UIColor.whiteColor : [UIColor colorWithWhite:1.0 alpha:0.75])
                       forState:UIControlStateNormal];
 }
@@ -438,6 +528,7 @@ static UIWindowScene *FTActiveScene(void) API_AVAILABLE(ios(13.0)) {
 
 - (void)toggleTimer {
     _timerOn = !_timerOn;
+    if (!_timerOn) _confirmReset = NO;
     [NSUserDefaults.standardUserDefaults setBool:_timerOn forKey:kTimerOnKey];
     [self styleChips];
     [self relayoutAnimated:YES save:YES];
@@ -447,6 +538,14 @@ static UIWindowScene *FTActiveScene(void) API_AVAILABLE(ios(13.0)) {
     _detail = !_detail;
     [NSUserDefaults.standardUserDefaults setBool:_detail forKey:kDetailKey];
     [self styleChips];
+    [self relayoutAnimated:YES save:YES];
+}
+
+- (void)toggleSpeedrun {
+    _speedrun = !_speedrun;
+    [NSUserDefaults.standardUserDefaults setBool:_speedrun forKey:kSpeedrunKey];
+    [self styleChips];
+    [self updateTimerLabels];
     [self relayoutAnimated:YES save:YES];
 }
 
@@ -508,7 +607,7 @@ static UIWindowScene *FTActiveScene(void) API_AVAILABLE(ios(13.0)) {
     if (_clockTimer) return;
     __weak FTOverlay *weakSelf = self;
     _clockTimer = [NSTimer timerWithTimeInterval:1.0 / 30.0 repeats:YES block:^(NSTimer *timer) {
-        [weakSelf updateTimerLabel];
+        [weakSelf clockTick];
     }];
     [[NSRunLoop mainRunLoop] addTimer:_clockTimer forMode:NSRunLoopCommonModes];
 }
@@ -518,53 +617,110 @@ static UIWindowScene *FTActiveScene(void) API_AVAILABLE(ios(13.0)) {
     _clockTimer = nil;
 }
 
-- (void)updateTimerLabel {
-    CFTimeInterval elapsed = (_timerState == FTTimerRunning)
-        ? CACurrentMediaTime() - _timerStart
-        : _timerElapsed;
-    if (elapsed < 0) elapsed = 0;
+/// Cộng thời gian trôi qua kể từ nhịp trước. RT luôn cộng; IGT chỉ cộng khi game đang chạy.
+- (void)clockTick {
+    if (_timerState != FTTimerRunning) return;
 
-    int whole = (int)floor(elapsed);
-    int minutes = whole / 60;
-    int seconds = whole % 60;
-    int hundredths = (int)((elapsed - whole) * 100);
-    _timerLabel.text = [NSString stringWithFormat:@"%02d:%02d.%02d", minutes, seconds, hundredths];
+    CFTimeInterval now = CACurrentMediaTime();
+    CFTimeInterval dt = MAX(now - _lastTick, 0);
+    _lastTick = now;
 
+    _rtElapsed += dt;
+    // Chỉ đọc trạng thái game khi cần hiển thị IGT.
+    _gamePlaying = _speedrun ? [[FTGameState shared] isPlaying] : YES;
+    if (_gamePlaying && dt < kMaxIGTStep) {
+        _igtElapsed += dt;
+    }
+    [self updateTimerLabels];
+}
+
+- (void)updateTimerLabels {
+    UIColor *red    = [UIColor colorWithRed:1.00 green:0.27 blue:0.23 alpha:1.0];
+    UIColor *green  = [UIColor colorWithRed:0.30 green:0.85 blue:0.39 alpha:1.0];
+    UIColor *blue   = [UIColor colorWithRed:0.35 green:0.65 blue:1.00 alpha:1.0];
+    UIColor *orange = [UIColor colorWithRed:1.00 green:0.70 blue:0.20 alpha:1.0];
+
+    UIColor *rtColor;
+    UIColor *igtColor;
     switch (_timerState) {
         case FTTimerIdle:
-            _timerLabel.textColor = [UIColor colorWithRed:1.00 green:0.27 blue:0.23 alpha:1.0];
+            rtColor = igtColor = red;
             break;
         case FTTimerRunning:
-            _timerLabel.textColor = [UIColor colorWithRed:0.30 green:0.85 blue:0.39 alpha:1.0];
+            rtColor = green;
+            // Cam: đồng hồ đang chạy nhưng IGT tự dừng vì game đang tạm dừng/hết ván.
+            igtColor = _gamePlaying ? green : orange;
             break;
         case FTTimerPaused:
-            _timerLabel.textColor = [UIColor colorWithRed:0.35 green:0.65 blue:1.00 alpha:1.0];
+            rtColor = igtColor = blue;
             break;
     }
+
+    NSString *rtText = FTFormatTime(_rtElapsed);
+    _timerLabel.text = _speedrun ? [@"RT  " stringByAppendingString:rtText] : rtText;
+    _timerLabel.textColor = rtColor;
+
+    // Dấu ? báo không đọc được trạng thái game: IGT lúc này chạy giống hệt RT.
+    NSString *igtPrefix = [FTGameState shared].available ? @"IGT " : @"IGT?";
+    _igtLabel.text = [igtPrefix stringByAppendingString:FTFormatTime(_igtElapsed)];
+    _igtLabel.textColor = igtColor;
 }
 
-/// Chạm: chạy -> tạm dừng -> chạy tiếp.
+/// Chạm: chạy (từ 00:00.00) hoặc chạy tiếp (sau khi dừng). Đang chạy thì chạm không làm gì,
+/// tránh lỡ tay dừng đồng hồ giữa ván.
 - (void)handleTimerTap:(UITapGestureRecognizer *)gesture {
-    if (_timerState == FTTimerRunning) {
-        _timerElapsed = CACurrentMediaTime() - _timerStart;
-        _timerState = FTTimerPaused;
-        [self stopClock];
-    } else {
-        _timerStart = CACurrentMediaTime() - _timerElapsed;
-        _timerState = FTTimerRunning;
-        [self startClock];
-    }
-    [self updateTimerLabel];
+    if (_timerState == FTTimerRunning) return;
+
+    _lastTick = CACurrentMediaTime();
+    _timerState = FTTimerRunning;
+    [self startClock];
+    [self updateTimerLabels];
 }
 
-/// Giữ lâu: đặt đồng hồ về 00:00.00.
+/// Giữ lâu: đang chạy thì dừng thủ công; đang dừng thì hỏi có reset không.
 - (void)handleTimerLongPress:(UILongPressGestureRecognizer *)gesture {
     if (gesture.state != UIGestureRecognizerStateBegan) return;
+
+    if (_timerState == FTTimerRunning) {
+        [self clockTick];   // chốt nốt phần thời gian từ nhịp cuối đến lúc dừng
+        _timerState = FTTimerPaused;
+        [self stopClock];
+        [self updateTimerLabels];
+        [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium] impactOccurred];
+    } else if (_timerState == FTTimerPaused) {
+        [self askReset];
+        [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium] impactOccurred];
+    }
+}
+
+- (void)askReset {
+    _confirmReset = YES;
+    NSInteger token = ++_confirmToken;
+    [self relayoutAnimated:YES save:YES];
+
+    // Tự đóng nếu không ai trả lời, để không che mất đồng hồ.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kConfirmTimeout * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (self->_confirmReset && self->_confirmToken == token) {
+            [self cancelReset];
+        }
+    });
+}
+
+- (void)cancelReset {
+    if (!_confirmReset) return;
+    _confirmReset = NO;
+    [self relayoutAnimated:YES save:YES];
+}
+
+- (void)confirmReset {
     [self stopClock];
     _timerState = FTTimerIdle;
-    _timerElapsed = 0;
-    [self updateTimerLabel];
-    [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium] impactOccurred];
+    _rtElapsed = 0;
+    _igtElapsed = 0;
+    _gamePlaying = YES;
+    [self updateTimerLabels];
+    [self cancelReset];
 }
 
 #pragma mark Drag
@@ -635,10 +791,12 @@ static UIWindowScene *FTActiveScene(void) API_AVAILABLE(ios(13.0)) {
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     [defaults registerDefaults:@{ kFPSOnKey: @YES,
                                   kTimerOnKey: @YES,
+                                  kSpeedrunKey: @NO,
                                   kScaleKey: @(kScaleInit),
                                   kOpacityKey: @(kOpacityInit) }];
     _fpsOn = [defaults boolForKey:kFPSOnKey];
     _timerOn = [defaults boolForKey:kTimerOnKey];
+    _speedrun = [defaults boolForKey:kSpeedrunKey];
     _detail = [defaults boolForKey:kDetailKey];
     _scale = MIN(MAX([defaults floatForKey:kScaleKey], kScaleMin), kScaleMax);
     _bgOpacity = MIN(MAX([defaults floatForKey:kOpacityKey], 0.0f), 1.0f);
